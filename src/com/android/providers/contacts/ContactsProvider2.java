@@ -41,7 +41,9 @@ import android.app.AppOpsManager;
 import android.app.BroadcastOptions;
 import android.app.SearchManager;
 import android.app.compat.CompatChanges;
+import android.content.AttributionSource;
 import android.content.BroadcastReceiver;
+import android.content.PermissionChecker;
 import android.content.ContentProviderOperation;
 import android.content.ContentProviderResult;
 import android.content.ContentResolver;
@@ -1672,6 +1674,7 @@ public class ContactsProvider2 extends AbstractContactsProvider
         mSubscriptionManager = getContext().getSystemService(SubscriptionManager.class);
         mAppCloningDeviceConfigHelper = AppCloningDeviceConfigHelper.getInstance(getContext());
         mContactsHelper = getDatabaseHelper();
+        mContactGrants = new ContactGrants(getContext(), mContactsHelper);
         mDbHelper.set(mContactsHelper);
 
         // Set up the DB helper for keeping transactions serialized.
@@ -2608,9 +2611,71 @@ public class ContactsProvider2 extends AbstractContactsProvider
                 options);
     }
 
+    private ContactGrants mContactGrants;
+
+    private boolean isLimitedContactAccessCaller(@Nullable String packageName) {
+        final int callingUid = Binder.getCallingUid();
+        if (callingUid == Process.myUid() || callingUid == Process.SYSTEM_UID) {
+            return false;
+        }
+        return mContactGrants != null && mContactGrants.isLimitedContactEnabled(packageName);
+    }
+
+    private boolean isLimitedContactScopedCaller() {
+        final int callingUid = Binder.getCallingUid();
+        if (callingUid == Process.myUid() || callingUid == Process.SYSTEM_UID) {
+            return false;
+        }
+        if (getContext().checkCallingPermission(READ_PERMISSION)
+                == PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        return mContactGrants != null
+                && mContactGrants.isLimitedContactEnabled(getCallingPackage());
+    }
+
+    @Override
+    protected int enforceReadPermissionInner(Uri uri,
+            @NonNull AttributionSource attributionSource) throws SecurityException {
+        try {
+            final int res = super.enforceReadPermissionInner(uri, attributionSource);
+            if (res != PermissionChecker.PERMISSION_GRANTED
+                    && isLimitedContactAccessCaller(attributionSource.getPackageName())) {
+                return PermissionChecker.PERMISSION_GRANTED;
+            }
+            return res;
+        } catch (SecurityException e) {
+            if (isLimitedContactAccessCaller(attributionSource.getPackageName())) {
+                return PermissionChecker.PERMISSION_GRANTED;
+            }
+            throw e;
+        }
+    }
+
+    @Override
+    protected int enforceWritePermissionInner(Uri uri,
+            @NonNull AttributionSource attributionSource) throws SecurityException {
+        try {
+            final int res = super.enforceWritePermissionInner(uri, attributionSource);
+            if (res != PermissionChecker.PERMISSION_GRANTED
+                    && isLimitedContactAccessCaller(attributionSource.getPackageName())) {
+                return PermissionChecker.PERMISSION_GRANTED;
+            }
+            return res;
+        } catch (SecurityException e) {
+            if (isLimitedContactAccessCaller(attributionSource.getPackageName())) {
+                return PermissionChecker.PERMISSION_GRANTED;
+            }
+            throw e;
+        }
+    }
+
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         waitForAccess(mReadAccessLatch);
+        if (mContactGrants != null && mContactGrants.isSupportedCall(method)) {
+            return mContactGrants.handleCall(method, extras);
+        }
         if (!areContactWritesEnabled()) {
             // Returning EMPTY Bundle since the call was rejected and no rows were affected
             Log.w(TAG, "Blocked call to method [" + method + "], not enabled for the user");
@@ -6236,8 +6301,23 @@ public class ContactsProvider2 extends AbstractContactsProvider
 
         Cursor cursor = null;
         try {
-            cursor = queryInternal(uri, projection, selection, selectionArgs, sortOrder,
-                    cancellationSignal);
+            if (isLimitedContactScopedCaller()) {
+                final String scopedPkg = getCallingPackage();
+                final boolean useFullProjection = isSimpleProjection(projection);
+                final long token = Binder.clearCallingIdentity();
+                final Cursor raw;
+                try {
+                    raw = queryInternal(uri, useFullProjection ? null : projection,
+                            selection, selectionArgs, sortOrder, cancellationSignal);
+                } finally {
+                    Binder.restoreCallingIdentity(token);
+                }
+                cursor = mContactGrants.filterCursorForScopedPackage(
+                        scopedPkg, uri, useFullProjection ? projection : null, raw);
+            } else {
+                cursor = queryInternal(uri, projection, selection, selectionArgs, sortOrder,
+                        cancellationSignal);
+            }
             if (cursor != null) {
                 // Consuming the cursor allows the actual exception (if any) thrown to be
                 // caught in the exception block below.
@@ -6441,7 +6521,23 @@ public class ContactsProvider2 extends AbstractContactsProvider
      * and deletes and hence should return false.
      */
     @VisibleForTesting
+    private static boolean isSimpleProjection(@Nullable String[] projection) {
+        if (projection == null || projection.length == 0) {
+            return false;
+        }
+        for (String col : projection) {
+            if (col == null || col.indexOf('(') >= 0 || col.indexOf(' ') >= 0
+                    || col.indexOf('*') >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     protected boolean areContactWritesEnabled() {
+        if (isLimitedContactScopedCaller()) {
+            return false;
+        }
         return !isContactSharingEnabledForCloneProfile() ||
                 !UserUtils.shouldUseParentsContacts(getContext());
     }
@@ -9610,6 +9706,9 @@ public class ContactsProvider2 extends AbstractContactsProvider
     public AssetFileDescriptor openAssetFile(Uri uri, String mode) throws FileNotFoundException {
         boolean success = false;
         try {
+            if (isLimitedContactScopedCaller()) {
+                return null;
+            }
             if (!mode.equals("r") && !areContactWritesEnabled()) {
                 Log.w(TAG, "Blocked openAssetFile with uri [" + uri + "]. Contact writes not "
                         + "enabled for the user");
