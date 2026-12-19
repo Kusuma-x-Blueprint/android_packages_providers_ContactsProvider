@@ -392,8 +392,11 @@ public final class ContactGrants {
                         + "ORDER BY r.display_name COLLATE NOCASE ASC",
                 new String[] { Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE })) {
             while (c.moveToNext()) {
-                ids.add(c.getLong(0));
-                labels.add(c.getString(1));
+                final String label = c.getString(1);
+                if (!TextUtils.isEmpty(label)) {
+                    ids.add(c.getLong(0));
+                    labels.add(label);
+                }
             }
         }
 
@@ -417,8 +420,11 @@ public final class ContactGrants {
                         + "ORDER BY title COLLATE NOCASE ASC",
                 null)) {
             while (c.moveToNext()) {
-                ids.add(c.getLong(0));
-                labels.add(c.getString(1));
+                final String label = c.getString(1);
+                if (!TextUtils.isEmpty(label)) {
+                    ids.add(c.getLong(0));
+                    labels.add(label);
+                }
             }
         }
 
