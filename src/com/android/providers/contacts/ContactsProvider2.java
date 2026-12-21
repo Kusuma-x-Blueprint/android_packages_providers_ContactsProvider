@@ -2674,9 +2674,6 @@ public class ContactsProvider2 extends AbstractContactsProvider
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         waitForAccess(mReadAccessLatch);
-        if (mContactGrants != null && mContactGrants.isSupportedCall(method)) {
-            return mContactGrants.handleCall(method, extras);
-        }
         if (!areContactWritesEnabled()) {
             // Returning EMPTY Bundle since the call was rejected and no rows were affected
             Log.w(TAG, "Blocked call to method [" + method + "], not enabled for the user");

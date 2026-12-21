@@ -23,6 +23,10 @@ android_app {
         "guava",
         "android.content.pm.flags-aconfig-java",
         "android.provider.flags-aconfig-java",
+        "androidx.appcompat_appcompat",
+        "androidx.coordinatorlayout_coordinatorlayout",
+        "androidx.recyclerview_recyclerview",
+        "com.google.android.material_material",
     ],
 
     // The Jacoco tool analyzes code coverage when running unit tests on the
